@@ -131,7 +131,7 @@ def predict(model, loader, device):
 def save_val_preds(path, items, classes, y_true, logits):
     with open(path, 'w', newline="") as f:
         w = csv.writer(f)
-        w.writerow(["path", "true", "perd"] + 
+        w.writerow(["path", "true", "pred"] + 
                    [f"logit_{c}" for c in classes])
         for (p, _), t, l in zip(items, y_true, logits):
             w.writerow([str(p), classes[t], classes[l.argmax()]] + 
