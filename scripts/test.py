@@ -16,12 +16,13 @@ import csv
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 import torch
 import torch.nn.functional as F
 from sklearn.metrics import confusion_matrix, f1_score, roc_auc_score
 from torch.utils.data import DataLoader
 
-from common import EXTERNAL_CLASS_MAP, load_config
+from common import EXTERNAL_CLASS_MAP, load_config, to_square_gray
 from train import MRIDataset, SmallCNN, predict
 
 NO_TUMOR = "no_tumor"
@@ -91,6 +92,7 @@ def evaluate(cfg, ckpt_path, split, device, workers, ext=None):
                         size=a["input_size"], norm=ck["norm"])
         if s == "external":  # same preprocessing as val, different file list
             ds.items = ext_items(ext, classes)
+            ds.imgs = [to_square_gray(Image.open(p), ds.size) for p, _ in ds.items]
         out[s] = (ds, *predict(model, DataLoader(ds, a["batch_size"], num_workers=workers), device))
 
     nt = classes.index(NO_TUMOR)
