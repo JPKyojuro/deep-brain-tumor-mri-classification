@@ -10,10 +10,10 @@ data:
   doi: 10.17632/zwr4ntf94j.9
   expected_counts: {train: 4160, val: 892, test: 889}   # raw counts, before exclusions
   no_tumor_class: no_tumor
-  exclusions_file: exclusions.txt  # confirmed duplicate pairs with conflicting labels (8 images)
+  exclusions_file: exclusions.txt  # confirmed duplicate pairs with conflicting labels (9 images)
   imbalance_ratio_threshold: 1.5   # max/min class count in train; above this, use class-weighted loss
   dup_thresholds: [0, 5, 10]       # Hamming distances reported by the duplicate scan
-  external_root: data/external_brain_tumor_mri   # dataset [6], v1, DOI 10.17632/gt5t2dycvp.1 (not set up yet)
+  external_root: data/external_brain_tumor_mri   # dataset [6], v1, DOI 10.17632/gt5t2dycvp.1
 
 # One shared preprocessing function (common.to_square_gray). Added after the format check showed
 # image size, mode and colour track the no_tumor class (see outputs/setup/metadata_by_class.json).
@@ -27,8 +27,10 @@ training:
   input_size: 224
   batch_size: 32
   optimizer: adamw
-  weight_decay: null               # TODO: not specified in the proposal
-  normalization: imagenet_mean_std # for pretrained models; TODO decide for the from-scratch baseline
+  weight_decay: 0.01               # AdamW/PyTorch default, written down because the proposal leaves it open. Team to confirm
+  normalization:
+    baseline: train_mean_std       # 1 channel, mean/std of the (post-exclusion) train images, computed in train.py
+    pretrained: imagenet_mean_std  # after replicating to 3 channels, to match the pretrained weights
   baseline:
     lr: 1.0e-3
     schedule: cosine
@@ -44,10 +46,11 @@ training:
     rotation_deg: 10
     horizontal_flip: true
     vertical_flip: false
-    brightness_contrast: small      # TODO: pick concrete ranges
-    # Proposed, to hide format cues from the network. TODO: tune ranges on validation only.
-    aspect_jitter: {p: 0.3, range: [0.85, 1.15]}
-    random_downscale_blur: {p: 0.5, scale_range: [0.5, 1.0]}
+    brightness_contrast: {brightness: 0.1, contrast: 0.1}   # ColorJitter factors (+/-10%); placeholder, tune on validation only
+    # D8 (train.py --d8): hides format cues from the network. train.py reads these values;
+    # they are placeholders, tune on validation only.
+    aspect_jitter: {p: 0.3, range: [0.85, 1.15], crop_scale: [0.85, 1.0]}   # RandomResizedCrop ratio and kept fraction
+    random_downscale_blur: {p: 0.5, scale_range: [0.5, 1.0], blur_sigma: [0.1, 1.5]}   # downscale factor, then Gaussian blur
 
 triage:
   target_sensitivity: 0.98          # initial target, team to confirm

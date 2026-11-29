@@ -1,12 +1,15 @@
-# BDNeuro-MRI brain tumor classification: setup stage
+# BDNeuro-MRI brain tumor classification
 
-Covers the "Setup" stage of the proposal: download v9, duplicate scan, class balance, plus the
-format and shortcut checks added after the first run. Training, evaluation and the demo come later
-(`requirements-train.txt`).
+Sections 1-3 cover the "Setup" stage of the proposal: download v9, duplicate scan, class balance, plus the
+format and shortcut checks added after the first run. Section 4 covers training and evaluation of the
+baseline CNN. Pretrained models, Grad-CAM and the demo come later.
 
 ## 1. Install
 
     pip install -r requirements.txt
+
+`timm` is for the pretrained models. The Gradio demo needs `pip install gradio` (recent versions need Python 3.10+),
+so install it only when the demo stage starts.
 
 ## 2. Data
 
@@ -38,8 +41,8 @@ its original `train/` and `Test/` folders (class folders `glioma_tumor`, `mening
     python3 scripts/shortcut_baseline.py   # models that never see anatomy; scored on validation only
     python3 scripts/build_manifest.py --external data/external_brain_tumor_mri     # manifest_external.csv, with flags 
     python3 scripts/external_overlap.py    # BDNeuro vs [6]: exact and near-duplicate matches (run before any external scoring)
-    python3 scripts/grey_pairs.py          # samples grey-zone pairs (NCC 0.90-0.98) for a visual check
-    python3 scripts/view_pairs.py --csv grey_pairs.csv --prefix grey --per-page 6
+    python3 scripts/gray_pairs.py          # samples grey-zone pairs (NCC 0.90-0.98) for a visual check
+    python3 scripts/view_pairs.py --csv gray_pairs.csv --prefix grey --per-page 6
     python3 scripts/external_baseline.py external_residual_strict.txt   # train on BDNeuro, score [6] (or external_residual.txt)
 
 The baseline reports six feature families. `intensity` uses the whole image (including black
@@ -78,9 +81,9 @@ Results go to `outputs/setup/` (and `outputs/manifest.csv`).
   small, so triage specificity needs a wide interval.
 - The no-anatomy baseline, trained on BDNeuro, still separates tumor from no-tumor on both sets
   (strict set, masked-pixel features: sensitivity 0.990, specificity 0.848), so the cues are shared
-  across the two datasets. The size cue is present in [6] too. Full tables are in `progress.md`.
+  across the two datasets. The size cue is present in [6] too. Full tables are in `outputs/setup/`.
 - One matched pair with conflicting labels is the same image under two labels (`meningioma_train_00040.jpg`
-  vs a [6] glioma file); the BDNeuro copy is to be added to `exclusions.txt`.
+  vs a [6] glioma file); the BDNeuro copy is the ninth entry in `exclusions.txt`.
 - [6] has its own leakage: 64 duplicate groups span its train and Test folders, and 392 file names
   are reused, so key every [6] record on the full path.
 - Image size tracks the label in [6] as well (no_tumor is almost never 512x512).
@@ -88,11 +91,28 @@ Results go to `outputs/setup/` (and `outputs/manifest.csv`).
 
 ## Decisions encoded in config.yaml (team to confirm)
 
-- Exclude the 8 images in `exclusions.txt`; keep the authors' split otherwise.
+- Exclude the 9 images in `exclusions.txt`; keep the authors' split otherwise.
 - One preprocessing function for every stage (`common.to_square_gray`): grayscale first, letterbox
   non-square images to a square with black, one bicubic resize.
 - Proposed augmentation to hide format cues: aspect jitter and random downscale-and-blur.
 - Report test metrics by format subgroup (the manifest has the columns for it).
+
+## 4. Training and evaluation (baseline CNN)
+
+Run from the project root. Every default comes from `config.yaml`; the test split is never touched here.
+
+    python3 scripts/train.py --seed 0                     # checkpoint: outputs/checkpoints/cnn_seed0.pt
+    python3 scripts/train.py --seed 0 --d8                # same plus the D8 format-cue augmentation (cnn_seed0_d8.pt)
+    python3 scripts/profile_epoch.py                      # time one epoch before a long run
+    python3 scripts/view_aug.py                           # preview of the D8 augmentation: outputs/setup/aug_d8.png
+    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0.pt                 # validation split
+    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed{0,1,2}.pt --external external_residual_strict.txt
+    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed{0,1,2}.pt --split test --final   # ONCE, after everything is frozen
+
+`train.py` selects the epoch with the best validation macro-F1, stops after 7 epochs without improvement,
+and saves the checkpoint, an epoch log and per-image validation logits. `test.py` fits one temperature
+and the 98%-sensitivity threshold on validation, freezes them, then reports accuracy, macro-F1,
+sensitivity, specificity, AUC, ECE and a bootstrap CI averaged across the checkpoints you pass.
 
 ## Smoke test without the real data
 
@@ -107,11 +127,10 @@ should reach AUC 1.0 while `geometry`, `masked` and `masked_norm` stay near 0.5.
 
 ## Open items (also marked TODO in config.yaml)
 
-- Weight decay is not specified.
-- Normalization for the from-scratch baseline (ImageNet mean/std vs dataset statistics).
-- Concrete brightness/contrast and aspect/blur augmentation ranges.
+- Weight decay (0.01), baseline normalization (train mean/std) and the augmentation ranges are set in
+  `config.yaml` as placeholders; confirm them or tune on validation only.
 - Which model and seed(s) the bootstrap CI covers.
 - Two unconfirmed possible duplicate pairs at the bottom of `exclusions.txt`.
-- Add `meningioma_train_00040.jpg` to `exclusions.txt`, rebuild both manifests and rerun both baselines.
+- After the ninth exclusion: rebuild both manifests and rerun both baselines, if not already done.
 - Independent visual read of the 12 grey-zone pairs.
 - Verify the source of [6] on its Mendeley page.

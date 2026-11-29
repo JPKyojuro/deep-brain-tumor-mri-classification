@@ -25,12 +25,6 @@ from torchvision import transforms as T
 
 from common import list_dataset, load_config, load_exclusions, to_square_gray
 
-# D8 ranges: TODO, tune on validation only. These are placeholders
-ASPECT_RATIO = (0.8, 1.25)      # aspect jitter (RandomResizedCrop ratio)
-CROP_SCALE = (0.85, 1.0)        # fraction of the image kept by that crop
-DOWNSCALE = (0.4, 1.0)          # random downscale factor before resizing back up
-BLUR_SIGMA = (0.1, 1.5)         # Gaussian blur strength
-
 class RandomDownscale:
     # Shrink by a random factor, then resize back: makes sharpness/resolution a weaker cue.
 
@@ -53,6 +47,24 @@ class RandomBlur:
         return img.filter(ImageFilter.GaussianBlur(random.uniform(*self.sigma)))
 
 
+def augmentation_steps(cfg, size, d8):
+    # Train-time PIL transforms; every range comes from config.yaml (training.augmentation).
+    aug = cfg["training"]["augmentation"]
+    steps = [T.RandomRotation(aug["rotation_deg"])]
+    if aug.get("horizontal_flip", True):
+        steps.append(T.RandomHorizontalFlip())
+    bc = aug.get("brightness_contrast")
+    if isinstance(bc, dict):
+        steps.append(T.ColorJitter(brightness=bc["brightness"], contrast=bc["contrast"]))
+    if d8:
+        aj, db = aug["aspect_jitter"], aug["random_downscale_blur"]
+        steps.append(T.RandomApply(
+            [T.RandomResizedCrop(size, scale=tuple(aj["crop_scale"]), ratio=tuple(aj["range"]))], p=aj["p"]))
+        steps.append(T.RandomApply(
+            [RandomDownscale(size, tuple(db["scale_range"])), RandomBlur(tuple(db["blur_sigma"]))], p=db["p"]))
+    return steps
+
+
 class MRIDataset(Dataset):
 
     def __init__(self, cfg, split, classes=None, size=224, 
@@ -64,16 +76,8 @@ class MRIDataset(Dataset):
         self.items = [(p, self.classes.index(c)) for _, c, p in recs]
         self.imgs = [to_square_gray(Image.open(p), size) for p, _ in self.items]
         self.size = size
-        steps = []
-        if train:  
-            steps += [T.RandomRotation(cfg["training"]["augmentation"]["rotation_deg"]),
-                      T.RandomHorizontalFlip()]
-
-            if d8:
-                steps += [T.RandomResizedCrop(size, scale=CROP_SCALE, ratio=ASPECT_RATIO),
-                          RandomDownscale(size, DOWNSCALE),
-                          RandomBlur(BLUR_SIGMA)]
-        steps += [T.ToTensor()] 
+        steps = augmentation_steps(cfg, size, d8) if train else []
+        steps += [T.ToTensor()]
         if norm:  # (mean, std) from the training images, computed in main()
             steps += [T.Normalize(*norm)]
         self.tf = T.Compose(steps)
@@ -147,7 +151,7 @@ def main():
     ap.add_argument("--lr", type=float, default=tr["baseline"]["lr"])
     ap.add_argument("--epochs", type=int, default=tr["baseline"]["max_epochs"])
     ap.add_argument("--batch-size", type=int, default=tr["batch_size"])
-    ap.add_argument("--weight-decay", type=float, default=tr["weight_decay"] or 0.01)
+    ap.add_argument("--weight-decay", type=float, default=tr["weight_decay"] if tr["weight_decay"] is not None else 0.01)
     ap.add_argument("--patience", type=int, default=tr["early_stopping"]["patience"])
     ap.add_argument("--input-size", type=int, default=tr["input_size"])
     ap.add_argument("--width", type=int, default=32, help="channels in the first conv block")
@@ -213,7 +217,7 @@ def main():
         if f1 > best:
             best, bad = f1, 0
             torch.save({"model_state": model.state_dict(), "classes": train_ds.classes, "norm": norm,
-                        "args": vars(args), "epoch": epoch, "val_macro_f1": float(f1)}, args.out)
+                        "args": vars(args), "augmentation": tr["augmentation"], "epoch": epoch, "val_macro_f1": float(f1)}, args.out)
             save_val_preds(Path(args.out).with_suffix("").as_posix() + "_val_preds.csv",
                            val_ds.items, train_ds.classes, y_true, logits)
         else:

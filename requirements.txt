@@ -1,4 +1,3 @@
-# Setup / data-integrity stage
 numpy
 pandas
 pillow
@@ -7,7 +6,6 @@ pyyaml
 matplotlib
 scikit-learn
 scipy
-# Training, evaluation, and demo stages
-scikit-learn
 torch
 torchvision
+timm
