@@ -46,6 +46,15 @@ def fit_temperature(logits, y):
     return log_t.exp().item()
 
 
+def triage_threshold(pos_scores, target):
+    # Highest threshold that still flags at least `target` of the tumor images (flag = score >= thr).
+    # Allow floor((1 - target) * n) misses: the threshold is the (misses + 1)-th lowest score.
+    # (np.quantile interpolates and can miss the target by one image.)
+    s = np.sort(pos_scores)
+    misses = int(np.floor(round((1 - target) * len(s), 9)))
+    return float(s[misses])
+
+
 def ece(p, event, bins=10):
     # Expected calibration error:
     # p = predicted probability
@@ -99,7 +108,7 @@ def evaluate(cfg, ckpt_path, split, device, workers, ext=None):
     _, yv, zv = out["val"]
     T = fit_temperature(zv, yv)
     sv = 1 - F.softmax(torch.tensor(zv) / T, dim=1).numpy()[:, nt]   # P(tumor) on val
-    thr = float(np.quantile(sv[yv != nt], 1 - TARGET_SENS))          # threshold on val
+    thr = triage_threshold(sv[yv != nt], TARGET_SENS)                # threshold on val
 
     ds, y, z = out[split]
     prob = F.softmax(torch.tensor(z) / T, dim=1).numpy()
