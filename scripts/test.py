@@ -118,9 +118,9 @@ def evaluate(cfg, ckpt_path, split, device, workers, ext=None):
                 score=1 - prob[:, nt], T=T, thr=thr, epoch=ck["epoch"])
 
 
-def default_checkpoints():
+def default_checkpoints(seeds):
     candidates = []
-    for s in [0, 1, 2]:
+    for s in seeds:
         for d8 in [False, True]:
             tag = "_d8" if d8 else ""
             candidates.append(Path(f"outputs/checkpoints/cnn_seed{s}{tag}.pt"))
@@ -185,8 +185,11 @@ def run_eval(args):
               f"  seed SD {per_run[:, k].std(ddof=1) if len(runs) > 1 else float('nan'):.3f}")
 
 
-def run_no_args_batch(base_args):
-    ckpts = default_checkpoints()
+def run_no_args_batch(base_args, cfg):
+    # Grabs the seeds from the config file
+    seeds = load_config(cfg).get("seeds", [])
+
+    ckpts = default_checkpoints(seeds)
     if not ckpts:
         print("No checkpoints found to evaluate.")
         return
@@ -226,7 +229,7 @@ def main():
 
     if len(sys.argv) == 1:
         base_args = ap.parse_args([])
-        run_no_args_batch(base_args)
+        run_no_args_batch(base_args, "config.yaml")
         return
 
     args = ap.parse_args()
