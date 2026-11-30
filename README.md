@@ -137,15 +137,17 @@ Notes:
 - Image size tracks the label in [6] as well (no_tumor is almost never 512x512).
 - Provenance of [6] is not yet verified.
 
-## What the CNN runs found (seed 0, single seed each)
+## What the CNN runs found (three seeds, current config)
 
-- With complete 60-epoch schedules, the no-D8 CNN reaches 0.914 four-class validation accuracy and the
-  D8 CNN 0.873. On tumor vs no-tumor triage at about 98% sensitivity, specificity is 0.992 vs 0.754.
-- The no-D8 CNN is about 3 points above the best no-anatomy baseline on tumor type and level with it
+- With complete 60-epoch schedules (three seeds each), the no-D8 CNN reaches 0.911 four-class
+  validation accuracy and the D8 CNN 0.894; the seed spread is about 0.001-0.003. Tumor vs no-tumor
+  triage at about 98% sensitivity is level for both (specificity 0.983 and 0.989).
+- Both are above the best no-anatomy baseline on tumor type (about 3 and 1 points) and level with it
   on triage. Neither result shows that a CNN reads anatomy.
-- Earlier runs (30 epochs, early-stopped or interrupted ones) are undertrained or incomplete and are
-  not comparable; compare only complete schedules.
-- These runs predate the current augmentation settings in `config.yaml` (see the open items).
+- On the external strict set D8 is slightly lower (accuracy 0.886 vs 0.899), so it shows no gain
+  there; that set shares the size cue and probably patients.
+- Seed-0 runs with the earlier, harsher always-on D8 settings are a separate record (D8 0.873, no-D8
+  0.914) and are not comparable with these.
 
 ## Decisions encoded in config.yaml and the scripts (team to confirm)
 
@@ -175,12 +177,10 @@ should reach AUC 1.0 while `geometry`, `masked` and `masked_norm` stay near 0.5.
 
 - Weight decay (0.01), the baseline normalization and the augmentation ranges are set in `config.yaml`
   as placeholders; confirm them or tune on validation only.
-- The first seed-0 runs were trained with the constants then in `train.py` (D8 always applied, no
-  brightness/contrast jitter). `config.yaml` now makes D8 probabilistic and adds brightness/contrast
-  jitter to all training. Check which version each checkpoint used, and rerun seed 0 for both variants
-  under the current config (or restore the old behavior) before adding seeds 1 and 2.
+- Seed-0 runs from before commit `7bad794` used the earlier, harsher augmentation; the three-seed runs
+  use the current `config.yaml`. Confirm with the team that these are the project's settings.
 - Which model and seed(s) the bootstrap CI covers.
-- Seeds 1 and 2 for both variants; pretrained models with the two-stage schedule.
+- Pretrained models with the two-stage schedule.
 - Error analysis on the saved predictions, split by image format.
 - Two unconfirmed possible duplicate pairs at the bottom of `exclusions.txt`.
 - Independent visual read of the 12 grey-zone pairs.
