@@ -1,6 +1,7 @@
 """Evaluate trained CNN checkpoints (from train.py) on the validation or test split.
 
 Usage (from the project root):
+    python3 scripts/test.py                                                        # batch mode: val + external for available checkpoints
     python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0.pt                 # val: dry run
     python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed{0,1,2}.pt --split test --final
     python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0.pt --external external_residual_strict.txt
@@ -13,6 +14,7 @@ checkpoints is reported separately.
 """
 import argparse
 import csv
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -72,7 +74,7 @@ def scores(y, pred, score, thr, nt):
     # acc, macro-F1, and triage sensitivity/specificity
     # (flag 'tumor' if score >= thr)
     pos, flag = y != nt, score >= thr
-    return np.array([(y == pred).mean(), f1_score(y, pred, average="macro"), 
+    return np.array([(y == pred).mean(), f1_score(y, pred, average="macro"),
                      flag[pos].mean(), (~flag[~pos]).mean()])
 
 
@@ -116,16 +118,24 @@ def evaluate(cfg, ckpt_path, split, device, workers, ext=None):
                 score=1 - prob[:, nt], T=T, thr=thr, epoch=ck["epoch"])
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="config.yaml")
-    ap.add_argument("--ckpt", nargs="+", required=True)
-    ap.add_argument("--split", choices=["val", "test"], default="val")
-    ap.add_argument("--final", action="store_true", help="required to touch the test split")
-    ap.add_argument("--external", help="list file of dataset [6] paths (e.g. external_residual_strict.txt)")
-    ap.add_argument("--boot", type=int, default=1000)
-    ap.add_argument("--workers", type=int, default=2)
-    args = ap.parse_args()
+def default_checkpoints():
+    candidates = []
+    for s in [0, 1, 2]:
+        for d8 in [False, True]:
+            tag = "_d8" if d8 else ""
+            candidates.append(Path(f"outputs/checkpoints/cnn_seed{s}{tag}.pt"))
+
+
+    existing = []
+    for p in candidates:
+        if p.exists():
+            existing.append(str(p))
+        else:
+            print(f"[SKIP] Missing checkpoint: {p}")
+    return existing
+
+
+def run_eval(args):
     if args.external:
         args.split = "external"
     tag = Path(args.external).stem if args.external else args.split
@@ -173,6 +183,56 @@ def main():
     for k, name in enumerate(KEYS):
         print(f"  {name:5s} {per_run[:, k].mean():.3f}  [{lo[k]:.3f}, {hi[k]:.3f}]"
               f"  seed SD {per_run[:, k].std(ddof=1) if len(runs) > 1 else float('nan'):.3f}")
+
+
+def run_no_args_batch(base_args):
+    ckpts = default_checkpoints()
+    if not ckpts:
+        print("No checkpoints found to evaluate.")
+        return
+
+    # 1. Val evaluation (no external)
+    print("\n=== Batch mode: val (no external) ===")
+    val_args = argparse.Namespace(**vars(base_args))
+    val_args.ckpt = ckpts
+    val_args.external = None
+    val_args.split = "val"
+    run_eval(val_args)
+
+    # 2. External evaluation if present
+    ext_path = Path("external_residual_strict.txt")
+    if not ext_path.exists() and (Path("outputs/setup") / ext_path).exists():
+        ext_path = Path("outputs/setup") / ext_path
+
+    if ext_path.exists():
+        print(f"\n\n\n=== Batch mode: external ({ext_path}) ===")
+        ext_args = argparse.Namespace(**vars(base_args))
+        ext_args.ckpt = ckpts
+        ext_args.external = str(ext_path)
+        run_eval(ext_args)
+    else:
+        print(f"\n[SKIP] Missing external file: {ext_path}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="config.yaml")
+    ap.add_argument("--ckpt", nargs="+", required=False, default=None)
+    ap.add_argument("--split", choices=["val", "test"], default="val")
+    ap.add_argument("--final", action="store_true", help="required to touch the test split")
+    ap.add_argument("--external", help="list file of dataset [6] paths (e.g. external_residual_strict.txt)")
+    ap.add_argument("--boot", type=int, default=1000)
+    ap.add_argument("--workers", type=int, default=2)
+
+    if len(sys.argv) == 1:
+        base_args = ap.parse_args([])
+        run_no_args_batch(base_args)
+        return
+
+    args = ap.parse_args()
+    if not args.ckpt:
+        ap.error("--ckpt is required unless running scripts/test.py with no arguments.")
+    run_eval(args)
 
 
 if __name__ == "__main__":
