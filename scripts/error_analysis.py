@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import f1_score
 
+from common import load_config
+
 B = 2000                                   # bootstrap resamples
 pd.set_option("display.width", 160)
 
@@ -16,17 +18,20 @@ manifests = {"val": pd.read_csv("outputs/manifest.csv"),
 for m in manifests.values():
     m["path"] = m["path"].map(norm)
 
-pat = re.compile(r"cnn_seed(\d)_(nod8|d8)(_newconfig)?_e60_preds\.csv$")
+
+seeds = load_config()["seeds"]
+
+pat = re.compile(r"^(val|external_residual_strict)_cnn_seed(\d+)(_d8)?_preds\.csv$")
 parts = []
 for f in sorted(glob.glob("outputs/eval/*_preds.csv")):
     name = norm(f).split("/")[-1]
-    m = pat.search(name)
+    m = pat.match(name)
     if not m:
+        continue                           # skips old _e60 / _newconfig files and anything else
+    which = "val" if m.group(1) == "val" else "ext"
+    seed, variant = int(m.group(2)), ("d8" if m.group(3) else "nod8")
+    if seed not in seeds:
         continue
-    seed, variant, newcfg = int(m.group(1)), m.group(2), bool(m.group(3))
-    if (seed == 0) != newcfg:              # drop the old-config seed 0 runs
-        continue
-    which = "ext" if name.startswith("external_residual_strict_") else "val"
     p = pd.read_csv(f)
     p["path"] = p["path"].map(norm)
     assert p["path"].str.contains("external_brain_tumor_mri").all() == (which == "ext"), name
@@ -37,6 +42,7 @@ for f in sorted(glob.glob("outputs/eval/*_preds.csv")):
     parts.append(j)
 
 df = pd.concat(parts, ignore_index=True)
+assert set(df["seed"]) == set(seeds), f"seeds found {sorted(set(df['seed']))}, config has {seeds}"
 
 # checks: expect 12 groups, 891 val / 570 ext rows each, 0 unmatched
 print(df.groupby(["set", "variant", "seed"]).agg(
