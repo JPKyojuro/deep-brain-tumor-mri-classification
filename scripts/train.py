@@ -12,6 +12,7 @@ Besides the checkpoint, the best epoch's per-image validation logits are saved
 """
 import argparse
 import csv
+import sys
 import random
 from pathlib import Path
 
@@ -141,30 +142,13 @@ def save_val_preds(path, items, classes, y_true, logits):
             w.writerow([str(p), classes[t], classes[l.argmax()]] + 
                        [f"{v:.5f}" for v in l])
 
-def main():
-    pre = argparse.ArgumentParser(add_help=False)
-    pre.add_argument("--config", default="config.yaml")
-    cfg = load_config(pre.parse_known_args()[0].config)
+def default_out(cfg, seed, d8):
+    tag = f"cnn_seed{seed}" + ("_d8" if d8 else "")
+    return str(Path(cfg["outputs_dir"]) / "checkpoints" / f"{tag}.pt")
+
+
+def train_one(cfg, args):
     tr = cfg["training"]
-
-    ap = argparse.ArgumentParser(parents=[pre])
-    ap.add_argument("--lr", type=float, default=tr["baseline"]["lr"])
-    ap.add_argument("--epochs", type=int, default=tr["baseline"]["max_epochs"])
-    ap.add_argument("--batch-size", type=int, default=tr["batch_size"])
-    ap.add_argument("--weight-decay", type=float, default=tr["weight_decay"] if tr["weight_decay"] is not None else 0.01)
-    ap.add_argument("--patience", type=int, default=tr["early_stopping"]["patience"])
-    ap.add_argument("--input-size", type=int, default=tr["input_size"])
-    ap.add_argument("--width", type=int, default=32, help="channels in the first conv block")
-    ap.add_argument("--dropout", type=float, default=0.3)
-    ap.add_argument("--seed", type=int, default=cfg["seeds"][0])
-    ap.add_argument("--d8", action="store_true", help="add aspect jitter + downscale/blur augmentation")
-    ap.add_argument("--workers", type=int, default=2)
-    ap.add_argument("--out", default=None, help="default: outputs/checkpoints/cnn_seed<N>[_d8].pt")
-    args = ap.parse_args()
-    if args.out is None:
-        tag = f"cnn_seed{args.seed}" + ("_d8" if args.d8 else "")
-        args.out = str(Path(cfg["outputs_dir"]) / "checkpoints" / f"{tag}.pt")
-
     random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -227,6 +211,43 @@ def main():
                 break
 
     print(f"best val macro-F1 {best:.3f} -> {args.out}")
+
+
+def main():
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config", default="config.yaml")
+    cfg = load_config(pre.parse_known_args()[0].config)
+    tr = cfg["training"]
+
+    ap = argparse.ArgumentParser(parents=[pre])
+    ap.add_argument("--lr", type=float, default=tr["baseline"]["lr"])
+    ap.add_argument("--epochs", type=int, default=tr["baseline"]["max_epochs"])
+    ap.add_argument("--batch-size", type=int, default=tr["batch_size"])
+    ap.add_argument("--weight-decay", type=float, default=tr["weight_decay"] if tr["weight_decay"] is not None else 0.01)
+    ap.add_argument("--patience", type=int, default=tr["early_stopping"]["patience"])
+    ap.add_argument("--input-size", type=int, default=tr["input_size"])
+    ap.add_argument("--width", type=int, default=32, help="channels in the first conv block")
+    ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--seed", type=int, default=cfg["seeds"][0])
+    ap.add_argument("--d8", action="store_true", help="add aspect jitter + downscale/blur augmentation")
+    ap.add_argument("--workers", type=int, default=2)
+    ap.add_argument("--out", default=None, help="default: outputs/checkpoints/cnn_seed<N>[_d8].pt")
+    args = ap.parse_args()
+
+    if len(sys.argv) == 1:   # no flags: every seed in config, without and with D8
+        for seed in cfg["seeds"]:
+            for d8 in (False, True):
+                out = default_out(cfg, seed, d8)
+                if Path(out).exists():
+                    print(f"[SKIP] {out} already exists (delete it to retrain)")
+                    continue
+                a = argparse.Namespace(**vars(args))
+                a.seed, a.d8, a.out = seed, d8, out
+                train_one(cfg, a)
+    else:
+        if args.out is None:
+            args.out = default_out(cfg, args.seed, args.d8)
+        train_one(cfg, args)
 
 
 if __name__ == "__main__":
