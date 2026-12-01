@@ -34,7 +34,7 @@ training:
   baseline:
     lr: 1.0e-3
     schedule: cosine
-    max_epochs: 30
+    max_epochs: 60
   pretrained:
     stage1: {epochs: 5, lr: 1.0e-3, backbone_frozen: true, batchnorm_eval: true}
     stage2: {max_epochs: 25, warmup_epochs: 1, peak_lr: 1.0e-4, schedule: cosine}
