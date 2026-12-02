@@ -1,19 +1,26 @@
 """Train a small CNN on BDNeuro-MRI and save the best checkpoint.
 
 Usage (from the project root):
-    python3 scripts/train.py                      # seed 0, no D8 augmentation
-    python3 scripts/train.py --d8                 # same, plus the D8 format-cue augmentation
+    python3 scripts/train.py                      # no flags: every seed in config.yaml, no-D8 then D8
+    python3 scripts/train.py --seed 1 --d8        # one run (any flag switches to single-run mode)
+    python3 scripts/train.py --seed 0 --balance-format   # ablation: format-balanced sampling
     python3 scripts/train.py --seed 1 --lr 3e-4 --width 48
 
-Any flag you leave out falls back to config.yaml (or the default below).
+Default checkpoint names (the ones test.py looks for):
+    cnn_seed<N>.pt  (no D8)      cnn_seed<N>_d8.pt  (D8)      cnn_seed<N>_bf.pt  (format-balanced)
+In no-flag mode a checkpoint that already exists is skipped. Each finished run also writes
+<out>.done; a checkpoint without it is from an interrupted run (or from before this marker existed).
+Any flag you leave out falls back to config.yaml (or the default below), so set
+training.baseline.max_epochs and training.early_stopping.patience there before a no-flag run.
 Model selection uses validation macro-F1; the test split is never touched here.
 Besides the checkpoint, the best epoch's per-image validation logits are saved
 (<out>_val_preds.csv) so D14/D15 and error comparisons with the baseline can be done later.
 """
 import argparse
 import csv
-import sys
 import random
+import sys
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +28,7 @@ import torch
 import torch.nn as nn
 from PIL import Image, ImageFilter
 from sklearn.metrics import f1_score
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from torchvision import transforms as T
 
 from common import list_dataset, load_config, load_exclusions, to_square_gray
@@ -66,6 +73,12 @@ def augmentation_steps(cfg, size, d8):
     return steps
 
 
+def is_nonsquare(path):
+    # Original file shape (before letterboxing); reads only the header.
+    with Image.open(path) as im:
+        return im.size[0] != im.size[1]
+
+
 class MRIDataset(Dataset):
 
     def __init__(self, cfg, split, classes=None, size=224, 
@@ -76,6 +89,7 @@ class MRIDataset(Dataset):
         self.classes = classes or sorted({c for _, c, _ in recs})
         self.items = [(p, self.classes.index(c)) for _, c, p in recs]
         self.imgs = [to_square_gray(Image.open(p), size) for p, _ in self.items]
+        self.nonsq = [is_nonsquare(p) for p, _ in self.items]   # used by --balance-format
         self.size = size
         steps = augmentation_steps(cfg, size, d8) if train else []
         steps += [T.ToTensor()]
@@ -101,6 +115,20 @@ def train_stats(cfg, size, workers):
         s2 += (x ** 2).sum().item()
     mean = s / n
     return mean, (s2 / n - mean ** 2) ** 0.5
+
+
+def format_weights(items, nonsq, cap):
+    # Sampling weights that give square and non-square images equal weight inside each class.
+    # A cell (class, format) gets weight class_size / (2 * cell_size), capped so a tiny cell
+    # (3 non-square pituitary images) is not repeated hundreds of times. Weights are then
+    # rescaled per class so the cap does not change how often each class is drawn.
+    y = [lab for _, lab in items]
+    cell, cls = Counter(zip(y, nonsq)), Counter(y)
+    w = [min(cls[l] / (2 * cell[(l, n)]), cap) for l, n in zip(y, nonsq)]
+    mass = Counter()
+    for l, wi in zip(y, w):
+        mass[l] += wi
+    return [wi * cls[l] / mass[l] for l, wi in zip(y, w)]
 
 
 
@@ -142,8 +170,9 @@ def save_val_preds(path, items, classes, y_true, logits):
             w.writerow([str(p), classes[t], classes[l.argmax()]] + 
                        [f"{v:.5f}" for v in l])
 
-def default_out(cfg, seed, d8):
-    tag = f"cnn_seed{seed}" + ("_d8" if d8 else "")
+
+def default_out(cfg, seed, d8, bf=False):
+    tag = f"cnn_seed{seed}" + ("_d8" if d8 else "") + ("_bf" if bf else "")
     return str(Path(cfg["outputs_dir"]) / "checkpoints" / f"{tag}.pt")
 
 
@@ -155,7 +184,15 @@ def train_one(cfg, args):
     norm = train_stats(cfg, args.input_size, args.workers)
     train_ds = MRIDataset(cfg, "train", size=args.input_size, train=True, d8=args.d8, norm=norm)
     val_ds = MRIDataset(cfg, "val", classes=train_ds.classes, size=args.input_size, norm=norm)
-    train_dl = DataLoader(train_ds, args.batch_size, shuffle=True, num_workers=args.workers)
+    if args.balance_format:
+        w = format_weights(train_ds.items, train_ds.nonsq, args.format_cap)
+        share = sum(wi for wi, n in zip(w, train_ds.nonsq) if n) / sum(w)
+        print(f"balance-format: expected non-square share per epoch {share:.2f} "
+              f"(raw {np.mean(train_ds.nonsq):.2f}), cap {args.format_cap}")
+        sampler = WeightedRandomSampler(w, len(w), replacement=True)
+        train_dl = DataLoader(train_ds, args.batch_size, sampler=sampler, num_workers=args.workers)
+    else:
+        train_dl = DataLoader(train_ds, args.batch_size, shuffle=True, num_workers=args.workers)
     val_dl = DataLoader(val_ds, args.batch_size, num_workers=args.workers)
 
     # class-weighted loss only when train is imbalanced (threshold from config.yaml)
@@ -172,7 +209,8 @@ def train_one(cfg, args):
     best, bad = -1.0, 0
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     print(f"{len(train_ds)} train / {len(val_ds)} val images, device={device}, classes={train_ds.classes}")
-    print(f"seed={args.seed} d8={args.d8} lr={args.lr} wd={args.weight_decay} "
+    print(f"seed={args.seed} d8={args.d8} balance_format={args.balance_format} lr={args.lr} "
+          f"wd={args.weight_decay} epochs={args.epochs} patience={args.patience} "
           f"norm=({norm[0]:.4f}, {norm[1]:.4f}) class weights={None if weight is None else weight.tolist()}")
 
     log = Path(args.out).with_suffix(".log.csv")
@@ -210,6 +248,7 @@ def train_one(cfg, args):
                 print(f"early stop (no val macro-F1 gain for {args.patience} epochs)")
                 break
 
+    Path(args.out).with_suffix(".done").write_text(f"last epoch {epoch}, best val macro-F1 {best:.4f}\n")
     print(f"best val macro-F1 {best:.3f} -> {args.out}")
 
 
@@ -230,23 +269,29 @@ def main():
     ap.add_argument("--dropout", type=float, default=0.3)
     ap.add_argument("--seed", type=int, default=cfg["seeds"][0])
     ap.add_argument("--d8", action="store_true", help="add aspect jitter + downscale/blur augmentation")
+    ap.add_argument("--balance-format", action="store_true",
+                    help="sample square and non-square images equally within each class")
+    ap.add_argument("--format-cap", type=float, default=5.0,
+                    help="largest sampling weight for a rare (class, format) cell")
     ap.add_argument("--workers", type=int, default=2)
-    ap.add_argument("--out", default=None, help="default: outputs/checkpoints/cnn_seed<N>[_d8].pt")
+    ap.add_argument("--out", default=None, help="default: outputs/checkpoints/cnn_seed<N>[_d8][_bf].pt")
     args = ap.parse_args()
 
     if len(sys.argv) == 1:   # no flags: every seed in config, without and with D8
+        print(f"batch mode: seeds {cfg['seeds']}, epochs={args.epochs}, patience={args.patience}")
         for seed in cfg["seeds"]:
             for d8 in (False, True):
                 out = default_out(cfg, seed, d8)
                 if Path(out).exists():
-                    print(f"[SKIP] {out} already exists (delete it to retrain)")
+                    done = Path(out).with_suffix(".done").exists()
+                    print(f"[SKIP] {out} exists ({'finished' if done else 'no .done marker: may be incomplete'})")
                     continue
                 a = argparse.Namespace(**vars(args))
                 a.seed, a.d8, a.out = seed, d8, out
                 train_one(cfg, a)
     else:
         if args.out is None:
-            args.out = default_out(cfg, args.seed, args.d8)
+            args.out = default_out(cfg, args.seed, args.d8, args.balance_format)
         train_one(cfg, args)
 
 
