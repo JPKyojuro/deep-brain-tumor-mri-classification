@@ -25,6 +25,7 @@ from sklearn.metrics import confusion_matrix, f1_score, roc_auc_score
 from torch.utils.data import DataLoader
 
 from common import EXTERNAL_CLASS_MAP, load_config, to_square_gray
+from pretrained import PretrainedDataset, build_model
 from train import MRIDataset, SmallCNN, predict
 
 NO_TUMOR = "no_tumor"
@@ -94,13 +95,16 @@ def ext_items(list_file, classes):
 def evaluate(cfg, ckpt_path, split, device, workers, ext=None):
     ck = torch.load(ckpt_path, map_location=device)
     a, classes = ck["args"], ck["classes"]
-    model = SmallCNN(len(classes), a["width"], a["dropout"]).to(device)
+    if "arch" in a:   # fine-tuned timm model from train_pretrained.py: 3-channel, ImageNet-normalized input
+        model, Data = build_model(a["arch"], len(classes), pretrained=False).to(device), PretrainedDataset
+    else:             # baseline CNN from train.py
+        model, Data = SmallCNN(len(classes), a["width"], a["dropout"]).to(device), MRIDataset
     model.load_state_dict(ck["model_state"])
 
     out = {}
     for s in {"val", split}:  # val is always needed for calibration
-        ds = MRIDataset(cfg, "val" if s == "external" else s, classes=classes,
-                        size=a["input_size"], norm=ck["norm"])
+        ds = Data(cfg, "val" if s == "external" else s, classes=classes,
+                  size=a["input_size"], norm=ck["norm"])
         if s == "external":  # same preprocessing as val, different file list
             ds.items = ext_items(ext, classes)
             ds.imgs = [to_square_gray(Image.open(p), ds.size) for p, _ in ds.items]

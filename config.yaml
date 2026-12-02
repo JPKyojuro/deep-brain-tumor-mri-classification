@@ -36,6 +36,7 @@ training:
     schedule: cosine
     max_epochs: 60
   pretrained:
+    models: [resnet50, efficientnet_b0, convnext_tiny]   # timm names; weights tags are pinned in scripts/pretrained.py
     stage1: {epochs: 5, lr: 1.0e-3, backbone_frozen: true, batchnorm_eval: true}
     stage2: {max_epochs: 25, warmup_epochs: 1, peak_lr: 1.0e-4, schedule: cosine}
   early_stopping:
