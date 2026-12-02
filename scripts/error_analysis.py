@@ -21,17 +21,25 @@ for m in manifests.values():
 
 seeds = load_config()["seeds"]
 
-pat = re.compile(r"^(val|external_residual_strict)_cnn_seed(\d+)(_d8)?_preds\.csv$")
+# Accepted names: cnn_seed<N>[_d8] (train.py defaults) and cnn_seed<N>_{nod8,d8}[_e60] (renamed runs).
+# Anything else (_newconfig, _e30, _bf, ...) is skipped.
+pat = re.compile(r"^(val|external_residual_strict)_cnn_seed(\d+)(?:_(nod8|d8))?(?:_e60)?_preds\.csv$")
 parts = []
+seen = {}                                  # (set, seed, variant) -> file name
 for f in sorted(glob.glob("outputs/eval/*_preds.csv")):
     name = norm(f).split("/")[-1]
     m = pat.match(name)
     if not m:
-        continue                           # skips old _e60 / _newconfig files and anything else
+        continue
     which = "val" if m.group(1) == "val" else "ext"
-    seed, variant = int(m.group(2)), ("d8" if m.group(3) else "nod8")
+    seed, variant = int(m.group(2)), (m.group(3) or "nod8")
     if seed not in seeds:
         continue
+    key = (which, seed, variant)
+    if key in seen:                        # two files for one run would count it twice
+        raise SystemExit(f"two prediction files for set={which} seed={seed} variant={variant}: "
+                         f"{seen[key]} and {name}. Move one out of outputs/eval.")
+    seen[key] = name
     p = pd.read_csv(f)
     p["path"] = p["path"].map(norm)
     assert p["path"].str.contains("external_brain_tumor_mri").all() == (which == "ext"), name
@@ -43,6 +51,7 @@ for f in sorted(glob.glob("outputs/eval/*_preds.csv")):
 
 df = pd.concat(parts, ignore_index=True)
 assert set(df["seed"]) == set(seeds), f"seeds found {sorted(set(df['seed']))}, config has {seeds}"
+assert len(seen) == 4 * len(seeds), f"expected {4 * len(seeds)} runs (val/ext x no-D8/D8 x seeds), found {sorted(seen)}"
 
 # checks: expect 12 groups, 891 val / 570 ext rows each, 0 unmatched
 print(df.groupby(["set", "variant", "seed"]).agg(
