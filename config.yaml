@@ -40,7 +40,7 @@ training:
     stage2: {max_epochs: 25, warmup_epochs: 1, peak_lr: 1.0e-4, schedule: cosine}
   early_stopping:
     metric: val_macro_f1
-    patience: 7
+    patience: 60
     pretrained_stage2_only: true
   augmentation:
     rotation_deg: 10
