@@ -61,7 +61,7 @@ both manifests and rerun both baselines so every table uses the same data.
 
 ## 4. Training and evaluation (baseline CNN)
 
-Run from the project root. Defaults come from `config.yaml` (30 epochs, patience 7 unless you changed them), so set 60 and 60 there for a no-flag run, or pass `--epochs` and `--patience` for a single run. `train.py` never touches the test split.
+Run from the project root. Defaults come from `config.yaml` (60 epochs, patience 60 at the time of writing; the proposal says 30 and 7), or pass `--epochs` and `--patience` for a single run. `train.py` never touches the test split.
 
     # train (CPU: about 4.5 minutes per epoch; a GPU is much faster)
     python3 scripts/train.py                              # every seed in config.yaml, without and with D8; skips existing checkpoints
@@ -102,6 +102,25 @@ Notes:
 - Per-image predictions go to `outputs/eval/<tag>_<checkpoint>_preds.csv`, for error analysis.
 - Scratch copies of old code (for example a pre-normalization `train.py`) are for checking old
   checkpoints only; delete them and do not commit them.
+
+### Fine-tuned pretrained models (ResNet50, EfficientNet-B0, ConvNeXt-tiny)
+
+`train_pretrained.py` follows the proposal's two stages: stage 1 trains only the new head (backbone
+frozen, BatchNorm in eval mode, lr 1e-3, 5 epochs); stage 2 trains everything with a new AdamW (1-epoch
+linear warmup to a peak of 1e-4, cosine decay, up to 25 epochs). Early stopping counts stage-2 epochs
+only. Same preprocessing as the baseline (`to_square_gray`), then the grey channel is copied to three and
+normalized with ImageNet mean/std. Weights come from timm with pinned tags (`resnet50.tv_in1k`,
+`efficientnet_b0.ra_in1k`, `convnext_tiny.fb_in1k`), so the first run needs internet (it downloads them).
+Use a GPU (Colab or Kaggle); on CPU these models are very slow. Time one epoch before launching all nine runs.
+
+    python3 scripts/train_pretrained.py                              # every model in config.yaml x every seed; skips existing
+    python3 scripts/train_pretrained.py --arch resnet50 --seed 0     # one run (outputs/checkpoints/resnet50_seed0.pt)
+    python3 scripts/train_pretrained.py --arch resnet50 --seed 0 --stage1-epochs 1 --stage2-epochs 1   # quick check
+    python3 scripts/train_pretrained.py --arch resnet50 --seed 0 --random-init   # control: same schedule, random weights
+    python3 scripts/test.py --ckpt outputs/checkpoints/resnet50_seed{0,1,2}.pt   # test.py reads the model type from the checkpoint
+
+`--patience` defaults to the value in `config.yaml` (60, which with 25 stage-2 epochs means early stopping
+never triggers); the proposal says 7, so pass `--patience 7` to follow it. Dropout is timm's default (0).
 
 ### Error analysis (after `test.py` has scored validation and the strict external list)
 
