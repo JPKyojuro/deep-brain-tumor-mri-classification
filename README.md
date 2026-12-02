@@ -61,18 +61,19 @@ both manifests and rerun both baselines so every table uses the same data.
 
 ## 4. Training and evaluation (baseline CNN)
 
-Run from the project root. Defaults come from `config.yaml` (30 epochs, patience 7), so pass
-`--epochs` and `--patience` for a full schedule. `train.py` never touches the test split.
+Run from the project root. Defaults come from `config.yaml` (30 epochs, patience 7 unless you changed them), so set 60 and 60 there for a no-flag run, or pass `--epochs` and `--patience` for a single run. `train.py` never touches the test split.
 
     # train (CPU: about 4.5 minutes per epoch; a GPU is much faster)
-    python3 scripts/train.py --seed 0 --epochs 60 --patience 60 --out outputs/checkpoints/cnn_seed0_nod8_e60.pt
-    python3 scripts/train.py --seed 0 --d8 --epochs 60 --patience 60 --out outputs/checkpoints/cnn_seed0_d8_e60.pt
+    python3 scripts/train.py                              # every seed in config.yaml, without and with D8; skips existing checkpoints
+    python3 scripts/train.py --seed 0 --d8                # one run (any flag switches to single-run mode)
+    python3 scripts/train.py --seed 0 --balance-format    # ablation: format-balanced sampling (cnn_seed0_bf.pt)
     python3 scripts/profile_epoch.py                      # time one epoch before a long run
     python3 scripts/view_aug.py                           # preview of the D8 augmentation: outputs/setup/aug_d8.png
 
     # evaluate: validation, then an external list
-    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0_nod8_e60.pt
-    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0_nod8_e60.pt --external external_residual_strict.txt
+    python3 scripts/test.py                               # no arguments: every default checkpoint, on val and then the strict external list
+    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0.pt
+    python3 scripts/test.py --ckpt outputs/checkpoints/cnn_seed0.pt --external external_residual_strict.txt
 
     # the sealed test split: ONCE, after everything is frozen, with every seed
     python3 scripts/test.py --ckpt <seed0.pt> <seed1.pt> <seed2.pt> --split test --final
@@ -80,9 +81,8 @@ Run from the project root. Defaults come from `config.yaml` (30 epochs, patience
 (`cnn_seed{0,1,2}.pt` brace expansion works in Git Bash but not in PowerShell.)
 
 Notes:
-- **Always pass a distinct `--out`.** Without it a run writes to `outputs/checkpoints/cnn_seed<N>[_d8].pt`
-  and replaces whatever is there. Each run also writes `<out>.log.csv` (one line per epoch) and
-  `<out>_val_preds.csv` (validation logits at the best epoch).
+- Without `--out` a run writes to `outputs/checkpoints/cnn_seed<N>[_d8][_bf].pt` and replaces whatever is there, so pass a distinct `--out` for experiments. Each run also writes `<out>.log.csv` (one line per epoch), `<out>_val_preds.csv` (validation logits at the best epoch) and, when it finishes, `<out>.done`. In no-flag mode an existing checkpoint is skipped; one without a `.done` file is from an interrupted run, so delete it to retrain.
+- On Colab, copy `outputs/checkpoints/` back afterwards, including the `.log.csv` and `.done` files. Logs that are not copied cannot be recovered.
 - `train.py` selects the epoch with the best validation macro-F1 and saves the checkpoint with the
   train-set mean and std used for normalization and the augmentation settings it was trained with.
   A checkpoint is only valid with the preprocessing it was trained with: a model trained on raw pixels
@@ -102,6 +102,14 @@ Notes:
 - Per-image predictions go to `outputs/eval/<tag>_<checkpoint>_preds.csv`, for error analysis.
 - Scratch copies of old code (for example a pre-normalization `train.py`) are for checking old
   checkpoints only; delete them and do not commit them.
+
+### Error analysis (after `test.py` has scored validation and the strict external list)
+
+    python3 scripts/error_analysis.py      # paired bootstrap no-D8 vs D8; error rate by size bucket, class, mode
+    python3 scripts/error_analysis2.py     # non-square tumor confusion tables; CNN vs baseline error overlap
+
+Both read `outputs/eval/*_preds.csv`, so check that the filename pattern at the top of `error_analysis.py`
+matches your checkpoint names. They never touch the test split.
 
 ## What the first run found (BDNeuro-MRI v9)
 
@@ -149,6 +157,16 @@ Notes:
 - Seed-0 runs with the earlier, harsher always-on D8 settings are a separate record (D8 0.873, no-D8
   0.914) and are not comparable with these.
 
+## What the non-square tumor analysis found (validation and [6] strict)
+
+- The paired bootstrap confirms the D8 gap: no-D8 minus D8 is +0.015 macro-F1 on validation and +0.019 on
+  [6] strict, intervals above 0 (image-sampling noise only; the D8 ranges are untuned).
+- Non-square tumor images (16 in validation, 43 in [6]) are the clearest failure: 22-42% of image-seed
+  predictions on them are no_tumor, and the no-anatomy baseline does the same. In train, 71% of non-square
+  images are no_tumor, so a shortcut learned from the sampling is the leading explanation. A crop test on
+  one checkpoint found no effect from black side bars alone. Untested: format-balanced retraining
+  (`--balance-format`), Grad-CAM.
+
 ## Decisions encoded in config.yaml and the scripts (team to confirm)
 
 - Exclude the 9 images in `exclusions.txt`; keep the authors' split otherwise.
@@ -161,6 +179,10 @@ Notes:
 - Temperature and the triage threshold are fit on validation for the CNN (the baseline uses CV on
   train).
 - Report test metrics by format subgroup (the manifest has the columns for it).
+
+- Default checkpoint names are `cnn_seed<N>.pt` and `cnn_seed<N>_d8.pt`; `train.py` and `test.py` with no
+  flags handle every seed in `config.yaml` (D26).
+- `--balance-format` (format-balanced sampling, `cnn_seed<N>_bf.pt`) is an ablation, off by default (D27).
 
 ## Smoke test without the real data
 
@@ -185,3 +207,6 @@ should reach AUC 1.0 while `geometry`, `masked` and `masked_norm` stay near 0.5.
 - Two unconfirmed possible duplicate pairs at the bottom of `exclusions.txt`.
 - Independent visual read of the 12 grey-zone pairs.
 - Verify the source of [6] on its Mendeley page.
+- Non-square tumor images: run `--balance-format`, Grad-CAM on the missed images, and a random contact sheet
+  with controls (see `progress.md`, section 3.12).
+- Set `training.baseline.max_epochs` and `training.early_stopping.patience` to 60 and 60 before a no-flag run.
