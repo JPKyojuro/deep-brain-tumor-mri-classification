@@ -21,6 +21,11 @@ def build_app(model):
                    f'**Threshold:** {model.threshold:.1%}')
         return probs, summary, processed, overlay
 
+    def analyze_occlusion(image, patch_size):
+        if image is None:
+            raise gr.Error('Upload an MRI image first.')
+        return model.occlusion(image, patch_size=int(patch_size), stride=int(patch_size)//2)
+
     with gr.Blocks() as demo:
         gr.Markdown('# Brain Tumor MRI Classification\n'
                     'CS 4391 — Educational research prototype. Not for medical diagnosis. '
@@ -38,7 +43,25 @@ def build_app(model):
             processed = gr.Image(label='Preprocessed MRI', interactive=False)
             overlay = gr.Image(label='Grad-CAM (predicted class)', interactive=False)
         gr.Markdown('Grad-CAM highlights regions influencing a prediction. It is not a tumor boundary or verified localization.')
-        button.click(classify, inputs=image, outputs=[probs, triage, processed, overlay], concurrency_limit=1)
+        button.click(classify, inputs=image, outputs=[probs, triage, processed, overlay], concurrency_limit=1, concurrency_id='model_inference')
+        gr.Markdown('## Occlusion sensitivity\n'
+                    'Cover one patch at a time and measure the change in the original '
+                    'predicted class score. Red = score decreases; blue = score increases. '
+                    'Masking may introduce artifacts; neither map verifies tumor location.')
+        with gr.Row():
+            patch_size = gr.Radio([24, 32, 48], value=32, label='Patch size (pixels)')
+            occlusion_button = gr.Button('Analyze occlusion', variant='secondary')
+        with gr.Row():
+            occlusion_map = gr.Image(label='Occlusion sensitivity', interactive=False)
+            strongest_patch = gr.Image(label='Strongest decreasing patch', interactive=False)
+        occlusion_summary = gr.Markdown()
+        # Both callbacks share a queue group so Grad-CAM hooks and occlusion never overlap.
+        occlusion_button.click(analyze_occlusion, inputs=[image, patch_size],
+                               outputs=[occlusion_map, strongest_patch, occlusion_summary],
+                               concurrency_limit=1, concurrency_id='model_inference')
+        image.change(lambda: (None, None, None, None, None, None, None),
+                     outputs=[probs, triage, processed, overlay, occlusion_map,
+                              strongest_patch, occlusion_summary], queue=False)
     return demo
 
 
