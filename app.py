@@ -2,6 +2,8 @@
 import argparse
 import sys
 from pathlib import Path
+import random
+from PIL import Image
 
 import gradio as gr
 
@@ -9,6 +11,50 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from demo_inference import DemoModel
 
+from common import (
+    load_config,
+    load_exclusions,
+    find_split_dirs,
+    IMG_EXTS
+)
+
+
+def get_examples():
+    cfg = load_config(ROOT / "config.yaml")
+    excluded = load_exclusions(cfg)
+
+    root = ROOT / cfg["data"]["root"]
+
+    if not root.exists():
+        return []
+
+    val_dir = find_split_dirs(root)["val"]
+
+    rng = random.Random(42)
+    examples = []
+
+    for class_dir in sorted(val_dir.iterdir()):
+        if not class_dir.is_dir():
+            continue
+
+        images = sorted(
+            p for p in class_dir.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in IMG_EXTS
+            and p.name not in excluded
+        )
+
+        selected = rng.sample(
+            images, min(2, len(images))
+        )
+
+        for i, path in enumerate(selected, 1):
+            label = class_dir.name.replace("_", " ")
+            examples.append(
+                (f"{label.title()} - Example {i}", str(path))
+            )
+
+    return examples
 
 def build_app(model):
     def classify(image):
@@ -20,6 +66,13 @@ def build_app(model):
                    f'**Tumor probability:** {tumor:.1%}  |  '
                    f'**Threshold:** {model.threshold:.1%}')
         return probs, summary, processed, overlay
+    
+    def load_example(path):
+        if path is None:
+            return None
+
+        with Image.open(path) as img:
+            return img.convert("RGB")
 
     def analyze_occlusion(image, patch_size):
         if image is None:
@@ -34,8 +87,21 @@ def build_app(model):
                     f'Validation-fitted temperature: {model.temperature:.3f}')
         with gr.Row():
             with gr.Column():
-                image = gr.Image(type='pil', label='Upload MRI slice')
-                button = gr.Button('Analyze MRI', variant='primary')
+                example = gr.Dropdown(
+                    choices=get_examples(),
+                    label="Select a validation example",
+                    value=None
+                )
+
+                image = gr.Image(
+                    type='pil',
+                    label='Upload MRI slice'
+                )
+
+                button = gr.Button(
+                    'Analyze MRI',
+                    variant='primary'
+                )
             with gr.Column():
                 probs = gr.Label(num_top_classes=len(model.classes), label='Calibrated class probabilities')
                 triage = gr.Markdown()
@@ -62,6 +128,11 @@ def build_app(model):
         image.change(lambda: (None, None, None, None, None, None, None),
                      outputs=[probs, triage, processed, overlay, occlusion_map,
                               strongest_patch, occlusion_summary], queue=False)
+        example.change(
+            fn=load_example,
+            inputs=example,
+            outputs=image
+        )
     return demo
 
 
