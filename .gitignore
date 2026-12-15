@@ -1,8 +1,9 @@
 # Dataset and generated results (large, reproducible, or both)
 /data/*
 !/data/.gitkeep
-!/outputs/.gitkeep
 /outputs/*
+!/outputs/.gitkeep
+!/outputs/cv_checkpoints
 
 # Model weights and training logs (add when the training stage starts)
 *.pt
